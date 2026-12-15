@@ -12,6 +12,7 @@ Pemakaian:
 import argparse
 import os
 import sys
+import uuid
 from datetime import datetime
 
 from dotenv import load_dotenv
@@ -43,7 +44,12 @@ def system_prompt() -> str:
 def make_client() -> OpenAI:
     if not API_KEY:
         sys.exit("JARVIS_API_KEY belum diisi. Salin .env.example menjadi .env lalu isi key-nya.")
-    return OpenAI(api_key=API_KEY, base_url=BASE_URL)
+    # OpenCode Go mewajibkan header ini agar permintaan bisa dirutekan.
+    return OpenAI(
+        api_key=API_KEY,
+        base_url=BASE_URL,
+        default_headers={"x-opencode-session": str(uuid.uuid4())},
+    )
 
 
 def list_models(client: OpenAI) -> list[str]:
