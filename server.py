@@ -8,15 +8,18 @@ Jalankan lokal:
     .venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8090
 """
 
+import hashlib
 import json
 import os
+import re
 import uuid
 from datetime import datetime
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from openai import APIError, OpenAI
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -106,6 +109,101 @@ def reset(request: Request) -> JSONResponse:
     sid, history = get_session(request, resp)
     history.clear()
     return resp
+
+
+# --- Suara (text-to-speech) ------------------------------------------------
+# Google Translate TTS: MP3 24 kHz mono, tidak perlu kunci API. Dipotong per
+# kalimat <=170 karakter lalu digabung (MP3 hasil encoder sama bisa disambung).
+TTS_URL = "https://translate.google.com/translate_tts"
+TTS_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124 Safari/537.36"
+)
+TTS_MAX_CHARS = 1200
+TTS_CACHE: dict[str, bytes] = {}
+TTS_CACHE_MAX = 64
+
+
+def bersihkan_untuk_suara(text: str) -> str:
+    text = re.sub(r"```[\s\S]*?```", " Kode. ", text)
+    text = re.sub(r"`([^`]*)`", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"[*_#>]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def pecah_teks(text: str, batas: int = 170) -> list[str]:
+    kalimat = [k.strip() for k in re.split(r"(?<=[.!?;:])\s+|\n+", text) if k.strip()]
+    potong: list[str] = []
+    for k in kalimat:
+        while len(k) > batas:
+            spasi = k.rfind(" ", 0, batas)
+            if spasi <= 0:
+                spasi = batas
+            potong.append(k[:spasi].strip())
+            k = k[spasi:].strip()
+        if k:
+            potong.append(k)
+    hasil: list[str] = []
+    kini = ""
+    for k in potong:
+        if kini and len(kini) + 1 + len(k) > batas:
+            hasil.append(kini)
+            kini = k
+        else:
+            kini = (kini + " " + k).strip()
+    if kini:
+        hasil.append(kini)
+    return hasil
+
+
+async def ambil_suara(teks: str) -> bytes:
+    kunci = hashlib.sha256(teks.encode()).hexdigest()
+    if kunci in TTS_CACHE:
+        return TTS_CACHE[kunci]
+    potongan = pecah_teks(teks)
+    if not potongan:
+        raise ValueError("teks kosong")
+    hasil = bytearray()
+    async with httpx.AsyncClient(timeout=30.0, headers={"User-Agent": TTS_UA}) as klien:
+        for bagian in potongan:
+            r = await klien.get(
+                TTS_URL,
+                params={
+                    "ie": "UTF-8",
+                    "q": bagian,
+                    "tl": "id",
+                    "client": "tw-ob",
+                    "ttsspeed": "1",
+                },
+            )
+            r.raise_for_status()
+            if len(r.content) < 1000:
+                raise ValueError("balasan TTS terlalu pendek")
+            hasil += r.content
+    data = bytes(hasil)
+    if len(TTS_CACHE) >= TTS_CACHE_MAX:
+        TTS_CACHE.pop(next(iter(TTS_CACHE)))
+    TTS_CACHE[kunci] = data
+    return data
+
+
+@app.post("/api/tts")
+async def tts(request: Request):
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "body harus JSON"}, status_code=400)
+    teks = bersihkan_untuk_suara(str(payload.get("text") or ""))
+    if not teks:
+        return JSONResponse({"error": "teks kosong"}, status_code=400)
+    teks = teks[:TTS_MAX_CHARS]
+    try:
+        data = await ambil_suara(teks)
+    except Exception as e:
+        return JSONResponse({"error": f"gagal membuat suara: {e}"}, status_code=502)
+    return Response(content=data, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.post("/api/chat")

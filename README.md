@@ -28,6 +28,11 @@ Perintah saat chat: `/reset`, `/model <nama>`, `/keluar`.
 Antarmuka ngobrol di browser (fastapi + satu halaman HTML, jawaban mengalir
 token demi token). Riwayat percakapan disimpan per sesi di memori server.
 
+Tombol **Suara** di header membacakan setiap jawaban (text-to-speech bahasa
+Indonesia lewat Google Translate TTS, tanpa kunci API; dipotong per kalimat
+≤170 karakter lalu disambung, maksimal 1.200 karakter pertama). Pilihan suara
+disimpan di `localStorage`.
+
 ```bash
 pip install -r requirements.txt
 python -m uvicorn server:app --host 127.0.0.1 --port 8090

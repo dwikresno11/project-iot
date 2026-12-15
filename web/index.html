@@ -77,6 +77,11 @@
     cursor: pointer;
   }
   button.ghost:hover { color: var(--text); border-color: rgba(148, 173, 255, .34); }
+  button.ghost[aria-pressed="true"] {
+    color: var(--accent);
+    border-color: rgba(94, 234, 212, .45);
+    background: rgba(94, 234, 212, .07);
+  }
 
   main {
     flex: 1;
@@ -247,6 +252,7 @@
       <small id="status">mencoba menyambung…</small>
     </div>
     <div class="spacer"></div>
+    <button class="ghost" id="voice" type="button" aria-pressed="false" title="Bacakan jawaban dengan suara">🔇 Suara</button>
     <button class="ghost" id="reset" type="button">Percakapan baru</button>
   </header>
 
@@ -280,6 +286,11 @@
   const statusEl = document.getElementById('status');
   const greetEl = document.getElementById('greet');
   let busy = false;
+  const voiceBtn = document.getElementById('voice');
+  let voiceOn = localStorage.getItem('jarvis_voice') === '1';
+  let lastReply = '';
+  let audioUrl = null;
+  let player = null;
 
   function esc(s) {
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -326,6 +337,35 @@
     chat.scrollTop = chat.scrollHeight;
   }
 
+  function updateVoiceBtn() {
+    voiceBtn.setAttribute('aria-pressed', voiceOn ? 'true' : 'false');
+    voiceBtn.textContent = voiceOn ? '🔊 Suara' : '🔇 Suara';
+  }
+
+  function stopSpeaking() {
+    if (player) { player.pause(); player = null; }
+    if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
+  }
+
+  async function speak(text) {
+    stopSpeaking();
+    const clean = text.trim();
+    if (!clean) return;
+    try {
+      const res = await fetch('api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean })
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      audioUrl = URL.createObjectURL(blob);
+      player = new Audio(audioUrl);
+      player.onended = () => { stopSpeaking(); };
+      await player.play();
+    } catch (e) { /* suara gagal tidak boleh mengganggu chat */ }
+  }
+
   function addMessage(role, text) {
     empty.style.display = 'none';
     const wrap = document.createElement('div');
@@ -350,6 +390,7 @@
 
   async function send(text) {
     if (busy || !text.trim()) return;
+    stopSpeaking();
     busy = true;
     sendBtn.disabled = true;
     addMessage('user', text);
@@ -395,6 +436,8 @@
         }
       }
       if (first && !bubble.textContent.trim()) bubble.textContent = '(tidak ada jawaban)';
+      lastReply = reply;
+      if (voiceOn && reply.trim()) speak(reply);
     } catch (err) {
       bubble.innerHTML = '<span class="err">Gagal: ' + esc(String(err.message || err)) + '</span>';
     } finally {
@@ -422,11 +465,25 @@
   });
   resetBtn.addEventListener('click', async () => {
     if (busy) return;
+    stopSpeaking();
+    lastReply = '';
     await fetch('api/reset', { method: 'POST' }).catch(() => {});
     chat.querySelectorAll('.msg').forEach((m) => m.remove());
     empty.style.display = '';
     input.focus();
   });
+
+  voiceBtn.addEventListener('click', () => {
+    voiceOn = !voiceOn;
+    localStorage.setItem('jarvis_voice', voiceOn ? '1' : '0');
+    updateVoiceBtn();
+    if (voiceOn) {
+      if (lastReply.trim()) speak(lastReply);
+    } else {
+      stopSpeaking();
+    }
+  });
+  updateVoiceBtn();
 
   fetch('api/info').then((r) => r.json()).then((j) => {
     if (j.user_name) greetEl.textContent = j.user_name;
